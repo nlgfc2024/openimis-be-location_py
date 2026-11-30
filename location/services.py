@@ -20,6 +20,7 @@ from location.models import (
     MicroCatchment,
     MicroCatchmentTA,
     MicroCatchmentGVH,
+    MicroCatchmentCatchment,
     allowed_micro_catchment_district_ids,
     Catchment,
     CatchmentDistrict,
@@ -310,14 +311,36 @@ class MicroCatchmentService:
         if valid_gvh_ids != gvh_ids_set:
             raise ValidationError("GVHs must belong to selected Traditional Authorities")
 
+    def _validate_micro_catchment_catchments(self, district_id, catchment_ids):
+        if catchment_ids is None:
+            return
+        catchment_ids = set(catchment_ids)
+        valid_ids = set(
+            Catchment.get_queryset(None, self.user)
+            .filter(
+                id__in=catchment_ids,
+                validity_to__isnull=True,
+                district_links__location_id=district_id,
+                district_links__validity_to__isnull=True,
+                district_links__location__validity_to__isnull=True,
+            )
+            .values_list("id", flat=True)
+        )
+        if valid_ids != catchment_ids:
+            raise ValidationError(
+                "Selected catchments must be active and attached to the selected district"
+            )
+
     @register_service_signal("micro_catchment_service.update_or_create")
     @transaction.atomic
     def update_or_create(self, data):
         ta_ids = data.pop("ta_ids", []) or []
         gvh_ids = data.pop("gvh_ids", []) or []
+        catchment_ids = data.pop("catchment_ids", None)
         micro_catchment_uuid = data.pop("uuid") if "uuid" in data else None
 
         self._validate_micro_catchment_relations(data, ta_ids, gvh_ids)
+        self._validate_micro_catchment_catchments(data["district_id"], catchment_ids)
 
         name = (data.get("name") or "").strip()
         duplicate_name = MicroCatchment.objects.filter(
@@ -407,6 +430,32 @@ class MicroCatchmentService:
                         audit_user_id=self.user.id_for_audit,
                         validity_from=now,
                     )
+
+        if catchment_ids is not None:
+            from core.utils import TimeUtils
+            now = TimeUtils.now()
+            micro_catchment.catchment_links.filter(
+                validity_to__isnull=True
+            ).exclude(catchment_id__in=catchment_ids).update(
+                validity_to=now,
+                audit_user_id=self.user.id_for_audit,
+            )
+            existing_catchment_ids = set(
+                micro_catchment.catchment_links.filter(
+                    validity_to__isnull=True
+                ).values_list("catchment_id", flat=True)
+            )
+            MicroCatchmentCatchment.objects.bulk_create(
+                [
+                    MicroCatchmentCatchment(
+                        micro_catchment=micro_catchment,
+                        catchment_id=catchment_id,
+                        audit_user_id=self.user.id_for_audit,
+                        validity_from=now,
+                    )
+                    for catchment_id in set(catchment_ids) - existing_catchment_ids
+                ]
+            )
 
         return micro_catchment
 
