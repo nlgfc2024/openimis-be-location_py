@@ -399,6 +399,7 @@ class MicroCatchmentInputType(OpenIMISMutation.Input):
     date_to = graphene.Date(required=False)
     ta_ids = graphene.List(graphene.Int, required=False)
     gvh_ids = graphene.List(graphene.Int, required=False)
+    catchment_ids = graphene.List(graphene.Int, required=False)
 
 
 def update_or_create_micro_catchment(data, user):

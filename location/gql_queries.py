@@ -260,6 +260,7 @@ class MicroCatchmentGVHGQLType(DjangoObjectType):
 
 class MicroCatchmentGQLType(DjangoObjectType):
     client_mutation_id = graphene.String()
+    catchments = graphene.List(lambda: CatchmentGQLType)
 
     class Meta:
         model = MicroCatchment
@@ -281,6 +282,20 @@ class MicroCatchmentGQLType(DjangoObjectType):
         if not info.context.user.is_authenticated:
             raise PermissionDenied(_("unauthorized"))
         return None
+
+    def resolve_catchments(self, info):
+        if not info.context.user.has_perms(LocationConfig.gql_query_catchments_perms):
+            return None
+        queryset = Catchment.objects.filter(
+            micro_catchment_links__micro_catchment=self,
+            micro_catchment_links__validity_to__isnull=True,
+            micro_catchment_links__catchment__validity_to__isnull=True,
+            micro_catchment_links__catchment__district_links__location_id=self.district_id,
+            micro_catchment_links__catchment__district_links__validity_to__isnull=True,
+            micro_catchment_links__catchment__district_links__location__validity_to__isnull=True,
+            validity_to__isnull=True,
+        )
+        return Catchment.get_queryset(queryset, info).distinct().order_by("name")
 
     @classmethod
     def get_queryset(cls, queryset, info):

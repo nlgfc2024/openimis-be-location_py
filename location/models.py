@@ -957,6 +957,34 @@ class MicroCatchmentGVH(core_models.VersionedModel):
         db_table = "tblMicroCatchmentGVH"
 
 
+class MicroCatchmentCatchment(core_models.VersionedModel):
+    id = models.AutoField(db_column="MicroCatchmentCatchmentId", primary_key=True)
+    micro_catchment = models.ForeignKey(
+        MicroCatchment,
+        models.CASCADE,
+        db_column="MicroCatchmentId",
+        related_name="catchment_links",
+    )
+    catchment = models.ForeignKey(
+        "Catchment",
+        models.CASCADE,
+        db_column="CatchmentId",
+        related_name="micro_catchment_links",
+    )
+    audit_user_id = models.IntegerField(db_column="AuditUserID")
+
+    class Meta:
+        managed = True
+        db_table = "tblMicroCatchmentCatchments"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("micro_catchment", "catchment"),
+                condition=Q(validity_to__isnull=True),
+                name="location_unique_active_micro_catchment_catchment",
+            ),
+        ]
+
+
 class Catchment(core_models.VersionedModel):
     id = models.AutoField(db_column="CatchmentId", primary_key=True)
     uuid = models.CharField(

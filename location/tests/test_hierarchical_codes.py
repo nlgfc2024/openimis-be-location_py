@@ -8,7 +8,14 @@ from openpyxl import load_workbook
 
 from location.gql_mutations import update_or_create_hotspot
 from location.micro_catchment_workbook import build_template_workbook, build_workbook, import_excel, import_records
-from location.models import Hotspot, Location, MicroCatchment, MicroCatchmentTA
+from location.models import (
+    Catchment,
+    CatchmentDistrict,
+    Hotspot,
+    Location,
+    MicroCatchment,
+    MicroCatchmentTA,
+)
 from location.services import MicroCatchmentService
 
 
@@ -42,6 +49,94 @@ class HierarchicalCodeGenerationTest(TestCase):
                 "gvh_ids": [gvh.id],
                 "audit_user_id": -1,
             }
+        )
+
+    def _create_catchment(self, code, district=None):
+        catchment = Catchment.objects.create(
+            code=code,
+            name=code,
+            audit_user_id=-1,
+        )
+        CatchmentDistrict.objects.create(
+            catchment=catchment,
+            location=district or self.district,
+            audit_user_id=-1,
+        )
+        return catchment
+
+    def test_micro_catchment_can_be_linked_to_district_catchments(self):
+        catchment = self._create_catchment("CATCH-1")
+        micro_catchment = MicroCatchmentService(self.user).update_or_create(
+            {
+                "name": "Linked micro catchment",
+                "district_id": self.district.id,
+                "ta_ids": [self.ta.id],
+                "gvh_ids": [self.gvh.id],
+                "catchment_ids": [catchment.id],
+                "audit_user_id": -1,
+            }
+        )
+        self.assertEqual(
+            list(
+                micro_catchment.catchment_links.filter(validity_to__isnull=True)
+                .values_list("catchment_id", flat=True)
+            ),
+            [catchment.id],
+        )
+
+    def test_micro_catchment_cannot_link_a_catchment_from_another_district(self):
+        other_district = self._location("R", "DIST-OTHER")
+        catchment = self._create_catchment("CATCH-OTHER", other_district)
+        with self.assertRaises(ValidationError):
+            MicroCatchmentService(self.user).update_or_create(
+                {
+                    "name": "Invalid linked micro catchment",
+                    "district_id": self.district.id,
+                    "ta_ids": [self.ta.id],
+                    "gvh_ids": [self.gvh.id],
+                    "catchment_ids": [catchment.id],
+                    "audit_user_id": -1,
+                }
+            )
+        self.assertFalse(MicroCatchment.objects.filter(name="Invalid linked micro catchment").exists())
+
+    def test_micro_catchment_update_syncs_catchment_links(self):
+        first = self._create_catchment("CATCH-FIRST")
+        second = self._create_catchment("CATCH-SECOND")
+        micro_catchment = self._create_micro_catchment("Update catchment links")
+        MicroCatchmentService(self.user).update_or_create(
+            {
+                "uuid": micro_catchment.uuid,
+                "name": micro_catchment.name,
+                "district_id": self.district.id,
+                "ta_ids": [self.ta.id],
+                "gvh_ids": [self.gvh.id],
+                "catchment_ids": [first.id, second.id],
+                "audit_user_id": -1,
+            }
+        )
+        MicroCatchmentService(self.user).update_or_create(
+            {
+                "uuid": micro_catchment.uuid,
+                "name": micro_catchment.name,
+                "district_id": self.district.id,
+                "ta_ids": [self.ta.id],
+                "gvh_ids": [self.gvh.id],
+                "catchment_ids": [second.id],
+                "audit_user_id": -1,
+            }
+        )
+        self.assertEqual(
+            set(
+                micro_catchment.catchment_links.filter(validity_to__isnull=True)
+                .values_list("catchment_id", flat=True)
+            ),
+            {second.id},
+        )
+        self.assertTrue(
+            micro_catchment.catchment_links.filter(
+                catchment_id=first.id, validity_to__isnull=False
+            ).exists()
         )
 
     def test_micro_catchment_code_uses_ta_prefix_and_increments(self):
