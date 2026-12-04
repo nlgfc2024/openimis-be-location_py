@@ -47,6 +47,7 @@ from location.models import (
     Zone, Cluster,
     Hotspot,
     Catchment,
+    CatchmentDistrict,
 )
 from location.services import LocationService, HealthFacilityService
 from location.apps import LocationConfig
@@ -151,6 +152,7 @@ class Query(GeospatialQuery, ClusterQuery, graphene.ObjectType):
     )
     micro_catchments = OrderedDjangoFilterConnectionField(
         MicroCatchmentGQLType,
+        benefit_plan_id=graphene.ID(),
         showHistory=graphene.Boolean(),
         orderBy=graphene.List(of_type=graphene.String),
     )
@@ -317,6 +319,12 @@ class Query(GeospatialQuery, ClusterQuery, graphene.ObjectType):
         query = MicroCatchment.get_queryset(None, info.context.user)
         if not show_history:
             query = query.filter(validity_to__isnull=True)
+        benefit_plan_id = kwargs.get("benefit_plan_id")
+        if benefit_plan_id is not None:
+            query = query.filter(
+                projects__benefit_plan_id=benefit_plan_id,
+                projects__is_deleted=False,
+            ).distinct()
 
         return gql_optimizer.query(query.all(), info)
 
@@ -328,16 +336,17 @@ class Query(GeospatialQuery, ClusterQuery, graphene.ObjectType):
         search = kwargs.get("search")
         district_uuid = kwargs.get("district_uuid")
 
-        query = Catchment.get_queryset(None, info.context.user)
+        query = Catchment.get_queryset(None, info)
         if not show_history:
             query = query.filter(validity_to__isnull=True)
         if search:
             query = query.filter(Q(code__icontains=search) | Q(name__icontains=search))
         if district_uuid:
-            query = query.filter(
-                district_links__location__uuid=district_uuid,
-                district_links__validity_to__isnull=True,
+            links = CatchmentDistrict.get_queryset(None, info).filter(
+                location__uuid=district_uuid,
+                validity_to__isnull=True,
             )
+            query = query.filter(pk__in=links.values("catchment_id"))
         return gql_optimizer.query(query.distinct(), info)
 
 
