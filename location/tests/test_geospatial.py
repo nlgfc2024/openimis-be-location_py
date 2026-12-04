@@ -5,7 +5,7 @@ import graphene
 from django.test import TestCase
 
 from location.geospatial import GeospatialQuery
-from location.models import Location, MsrLocationReference
+from location.models import GeographicFeature, Location, MsrLocationReference
 from location.msr_reference import MsrReferenceWriter
 
 
@@ -54,7 +54,7 @@ class GeospatialQueryTests(TestCase):
         self.assertEqual(result.data["msrGeoReferences"]["items"], [{"msrId": "13", "code": "213", "revision": "1"}])
         self.assertTrue(invalid.errors)
 
-    @patch("msr_etl.geometry_access.load_geometry")
+    @patch("location.geography.local_geometry")
     def test_direct_id_cannot_bypass_scope(self, load):
         other = MsrLocationReference.objects.get(source_instance="other-msr")
         with patch("location.geospatial.allowed_micro_catchment_district_ids", return_value={self.loc.pk}):
@@ -62,9 +62,20 @@ class GeospatialQueryTests(TestCase):
         self.assertTrue(result.errors)
         load.assert_not_called()
 
-    @patch("msr_etl.geometry_access.load_geometry", return_value={"status": "unavailable", "revision": "2"})
-    def test_authorized_refresh_returns_current_removal_status(self, load):
+    @patch("requests.sessions.Session.request", side_effect=AssertionError("Display must not contact MSR"))
+    def test_authorized_query_returns_local_removal_status(self, request):
+        GeographicFeature.objects.create(source_instance="allowed-msr", external_type="districts",
+            external_id="13", kind="district", name="District", code="213", district=self.loc,
+            publication_status="unavailable", geometry_revision=2, observed_revision=2)
         with patch("location.geospatial.allowed_micro_catchment_district_ids", return_value={self.loc.pk}):
             result = self.query('{msrGeoGeometry(referenceId:"%s"){status revision geojson}}' % self.reference.pk)
         self.assertFalse(result.errors)
         self.assertEqual(result.data["msrGeoGeometry"], {"status": "unavailable", "revision": "2", "geojson": None})
+
+        request.assert_not_called()
+
+    def test_missing_local_publication_does_not_imply_delivery_failure(self):
+        with patch("location.geospatial.allowed_micro_catchment_district_ids", return_value={self.loc.pk}):
+            result = self.query('{msrGeoGeometry(referenceId:"%s"){status revision geojson}}' % self.reference.pk)
+        self.assertFalse(result.errors)
+        self.assertEqual(result.data["msrGeoGeometry"], {"status": "not_downloaded", "revision": "1", "geojson": None})
