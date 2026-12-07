@@ -2,11 +2,14 @@ from types import SimpleNamespace
 from io import BytesIO
 from datetime import date
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.core.exceptions import ValidationError
 from openpyxl import load_workbook
 
 from location.gql_mutations import update_or_create_hotspot
+from location.gql_queries import MicroCatchmentGQLType
 from location.micro_catchment_workbook import build_template_workbook, build_workbook, import_excel, import_records
 from location.models import (
     Catchment,
@@ -137,6 +140,99 @@ class HierarchicalCodeGenerationTest(TestCase):
             micro_catchment.catchment_links.filter(
                 catchment_id=first.id, validity_to__isnull=False
             ).exists()
+        )
+
+    def test_changing_district_without_catchment_ids_closes_old_links(self):
+        catchment = self._create_catchment("CATCH-OLD-DISTRICT")
+        micro_catchment = self._create_micro_catchment(
+            "Move without catchments"
+        )
+        MicroCatchmentService(self.user).update_or_create(
+            {
+                "uuid": micro_catchment.uuid,
+                "name": micro_catchment.name,
+                "district_id": self.district.id,
+                "ta_ids": [self.ta.id],
+                "gvh_ids": [self.gvh.id],
+                "catchment_ids": [catchment.id],
+                "audit_user_id": -1,
+            }
+        )
+
+        other_district = self._location("R", "DIST-NEW")
+        other_ta = self._location("D", "2342", other_district)
+        other_gvh = self._location("W", "GVH2", other_ta)
+        MicroCatchmentService(self.user).update_or_create(
+            {
+                "uuid": micro_catchment.uuid,
+                "name": micro_catchment.name,
+                "district_id": other_district.id,
+                "ta_ids": [other_ta.id],
+                "gvh_ids": [other_gvh.id],
+                "audit_user_id": -1,
+            }
+        )
+
+        link = micro_catchment.catchment_links.get(catchment=catchment)
+        self.assertIsNotNone(link.validity_to)
+
+    def test_catchments_are_prefetched_for_micro_catchment_lists(self):
+        first_catchment = self._create_catchment("CATCH-PREFETCH-1")
+        second_catchment = self._create_catchment("CATCH-PREFETCH-2")
+        first_micro_catchment = self._create_micro_catchment("Prefetch one")
+        second_micro_catchment = self._create_micro_catchment("Prefetch two")
+        for micro_catchment, catchment in (
+            (first_micro_catchment, first_catchment),
+            (second_micro_catchment, second_catchment),
+        ):
+            MicroCatchmentService(self.user).update_or_create(
+                {
+                    "uuid": micro_catchment.uuid,
+                    "name": micro_catchment.name,
+                    "district_id": self.district.id,
+                    "ta_ids": [self.ta.id],
+                    "gvh_ids": [self.gvh.id],
+                    "catchment_ids": [catchment.id],
+                    "audit_user_id": -1,
+                }
+            )
+
+        user = SimpleNamespace(
+            id_for_audit=-1,
+            is_superuser=True,
+            is_anonymous=False,
+            has_perms=lambda _permissions: True,
+        )
+        info = SimpleNamespace(context=SimpleNamespace(user=user))
+        queryset = MicroCatchmentGQLType.get_queryset(
+            MicroCatchment.objects.filter(
+                id__in=(first_micro_catchment.id, second_micro_catchment.id)
+            ),
+            info,
+        )
+        with CaptureQueriesContext(connection) as queries:
+            micro_catchments = list(queryset)
+            catchments_by_micro_catchment = {
+                micro_catchment.id: MicroCatchmentGQLType.resolve_catchments(
+                    micro_catchment,
+                    info,
+                )
+                for micro_catchment in micro_catchments
+            }
+
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(
+            {
+                micro_catchment_id: [catchment.id for catchment in catchments]
+                for (
+                    micro_catchment_id,
+                    catchments,
+                ) in catchments_by_micro_catchment.items()
+            },
+            {
+                first_micro_catchment.id: [first_catchment.id],
+                second_micro_catchment.id: [second_catchment.id],
+            },
         )
 
     def test_micro_catchment_code_uses_ta_prefix_and_increments(self):

@@ -363,9 +363,13 @@ class MicroCatchmentService:
                 uuid=micro_catchment_uuid,
                 validity_to__isnull=True,
             )
+            district_changed = (
+                micro_catchment.district_id != data["district_id"]
+            )
             micro_catchment.save_history()
             [setattr(micro_catchment, key, data[key]) for key in data]
         else:
+            district_changed = False
             # The first selected TA owns the code. Locking it serializes code
             # allocation when multiple requests create under the same TA.
             primary_ta = Location.objects.select_for_update().get(id=ta_ids[0])
@@ -384,6 +388,15 @@ class MicroCatchmentService:
             micro_catchment = MicroCatchment.objects.create(**data)
 
         micro_catchment.save()
+
+        if district_changed and catchment_ids is None:
+            from core.utils import TimeUtils
+            micro_catchment.catchment_links.filter(
+                validity_to__isnull=True
+            ).update(
+                validity_to=TimeUtils.now(),
+                audit_user_id=self.user.id_for_audit,
+            )
 
         # Sync Traditional Authorities
         if ta_ids is not None:
