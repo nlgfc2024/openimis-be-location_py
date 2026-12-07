@@ -156,13 +156,13 @@ class HierarchicalCodeGenerationTest(TestCase):
         self.assertEqual(original_code, f"{first_catchment.code}01")
         self.assertEqual(replacement.code, f"{first_catchment.code}02")
 
-    def test_import_template_omits_micro_catchment_code(self):
+    def test_import_template_omits_micro_catchment_code_and_dates(self):
         workbook = load_workbook(BytesIO(build_template_workbook(self.district)))
         headers = [cell.value for cell in workbook["MicroCatchments"][1]]
 
         self.assertNotIn("micro_catchment_code", headers)
-        self.assertIn("start_date", headers)
-        self.assertIn("end_date", headers)
+        self.assertNotIn("start_date", headers)
+        self.assertNotIn("end_date", headers)
         self.assertIn("micro_catchment_name", headers)
 
     def test_export_includes_micro_catchment_dates(self):
@@ -186,8 +186,6 @@ class HierarchicalCodeGenerationTest(TestCase):
         sheet = workbook["MicroCatchments"]
         headers = {cell.value: cell.column for cell in sheet[1]}
         sheet.cell(2, headers["micro_catchment_name"], "Imported catchment")
-        sheet.cell(2, headers["start_date"], "2026-08-01")
-        sheet.cell(2, headers["end_date"], "2026-08-31")
         uploaded = BytesIO()
         workbook.save(uploaded)
         uploaded.seek(0)
@@ -197,25 +195,28 @@ class HierarchicalCodeGenerationTest(TestCase):
         imported = MicroCatchment.objects.get(name="Imported catchment")
         self.assertEqual(result, {"created": 1, "updated": 0, "total": 1})
         self.assertEqual(imported.code, "234101")
-        self.assertEqual(imported.date_from, date(2026, 8, 1))
-        self.assertEqual(imported.date_to, date(2026, 8, 31))
+        self.assertIsNone(imported.date_from)
+        self.assertIsNone(imported.date_to)
 
-    def test_excel_import_rejects_end_date_before_start_date(self):
+    def test_excel_import_ignores_dates_in_older_template(self):
         content = build_template_workbook(self.district)
         workbook = load_workbook(BytesIO(content))
         sheet = workbook["MicroCatchments"]
         headers = {cell.value: cell.column for cell in sheet[1]}
-        sheet.cell(2, headers["micro_catchment_name"], "Invalid dates")
-        sheet.cell(2, headers["start_date"], "2026-08-31")
-        sheet.cell(2, headers["end_date"], "2026-08-01")
+        sheet.cell(2, headers["micro_catchment_name"], "Legacy catchment")
+        sheet.cell(1, sheet.max_column + 1, "start_date")
+        sheet.cell(1, sheet.max_column + 1, "end_date")
+        sheet.cell(2, sheet.max_column - 1, "invalid date")
+        sheet.cell(2, sheet.max_column, "2026-08-01")
         uploaded = BytesIO()
         workbook.save(uploaded)
         uploaded.seek(0)
 
-        with self.assertRaises(ValidationError) as context:
-            import_excel(uploaded, self.district, self.user)
+        import_excel(uploaded, self.district, self.user)
 
-        self.assertIn("end_date cannot be before start_date", " ".join(context.exception.messages))
+        imported = MicroCatchment.objects.get(name="Legacy catchment")
+        self.assertIsNone(imported.date_from)
+        self.assertIsNone(imported.date_to)
 
     def test_import_rejects_existing_micro_catchment_name(self):
         self._create_micro_catchment("Existing catchment")
