@@ -17,13 +17,14 @@ from location.models import (
     MicroCatchment,
     MicroCatchmentTA,
     MicroCatchmentGVH,
+    MicroCatchmentCatchment,
     Hotspot,
     Zone,
     Catchment,
     CatchmentDistrict,
     allowed_micro_catchment_district_ids,
 )
-from django.db.models import Field
+from django.db.models import F, Field, Prefetch
 
 
 class LocationGQLType(DjangoObjectType):
@@ -260,6 +261,7 @@ class MicroCatchmentGVHGQLType(DjangoObjectType):
 
 class MicroCatchmentGQLType(DjangoObjectType):
     client_mutation_id = graphene.String()
+    catchments = graphene.List(lambda: CatchmentGQLType)
 
     class Meta:
         model = MicroCatchment
@@ -282,9 +284,48 @@ class MicroCatchmentGQLType(DjangoObjectType):
             raise PermissionDenied(_("unauthorized"))
         return None
 
+    def resolve_catchments(self, info):
+        if not info.context.user.has_perms(LocationConfig.gql_query_catchments_perms):
+            return None
+        prefetched_links = getattr(self, "_active_catchment_links", None)
+        if prefetched_links is not None:
+            return [link.catchment for link in prefetched_links]
+        queryset = Catchment.objects.filter(
+            micro_catchment_links__micro_catchment=self,
+            micro_catchment_links__validity_to__isnull=True,
+            micro_catchment_links__catchment__validity_to__isnull=True,
+            micro_catchment_links__catchment__district_links__location_id=self.district_id,
+            micro_catchment_links__catchment__district_links__validity_to__isnull=True,
+            micro_catchment_links__catchment__district_links__location__validity_to__isnull=True,
+            validity_to__isnull=True,
+        )
+        return Catchment.get_queryset(queryset, info).distinct().order_by("name")
+
     @classmethod
     def get_queryset(cls, queryset, info):
-        return MicroCatchment.get_queryset(queryset, info.context.user)
+        queryset = MicroCatchment.get_queryset(queryset, info.context.user)
+        visible_catchments = Catchment.get_queryset(
+            Catchment.objects.filter(validity_to__isnull=True),
+            info.context.user,
+        )
+        links = MicroCatchmentCatchment.objects.filter(
+            validity_to__isnull=True,
+            micro_catchment__validity_to__isnull=True,
+            catchment__in=visible_catchments,
+            catchment__validity_to__isnull=True,
+            catchment__district_links__validity_to__isnull=True,
+            catchment__district_links__location_id=F(
+                "micro_catchment__district_id"
+            ),
+            catchment__district_links__location__validity_to__isnull=True,
+        ).select_related("catchment").distinct()
+        return queryset.prefetch_related(
+            Prefetch(
+                "catchment_links",
+                queryset=links,
+                to_attr="_active_catchment_links",
+            )
+        )
 
 
 class CatchmentDistrictGQLType(DjangoObjectType):
